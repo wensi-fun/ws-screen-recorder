@@ -1,0 +1,200 @@
+"""屏幕录制核心：mss 抓帧 -> FFmpeg 管道编码 MP4。"""
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import mss
+
+
+class RecordError(Exception):
+    pass
+
+
+def even(n: int) -> int:
+    """H.264 yuv420p 需要偶数宽高。"""
+    return int(n) - (int(n) % 2)
+
+
+class ScreenRecorder:
+    """线程化录制器。所有回调都不在 UI 线程直接执行。"""
+
+    def __init__(
+        self,
+        ffmpeg_exe: str,
+        log_dir: str | None = None,
+        on_error: Callable[[str], None] | None = None,
+    ):
+        self.ffmpeg_exe = ffmpeg_exe
+        self.log_dir = Path(log_dir) if log_dir else None
+        self.on_error = on_error or (lambda msg: None)
+
+        self._proc: subprocess.Popen | None = None
+        self._log_handle = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._paused = threading.Event()
+        self._lock = threading.Lock()
+        self._elapsed = 0.0
+        self._frames = 0
+        self._last_tick = 0.0
+        self.output_path = ""
+        self.last_error = ""
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def paused(self) -> bool:
+        return self._paused.is_set()
+
+    def elapsed(self) -> float:
+        with self._lock:
+            return self._elapsed
+
+    def frame_count(self) -> int:
+        with self._lock:
+            return self._frames
+
+    def start(self, region: dict, fps: int, output_path: str) -> None:
+        if self.running:
+            raise RecordError("录制已经在进行中")
+
+        w, h = even(region["width"]), even(region["height"])
+        if w < 16 or h < 16:
+            raise RecordError("录制区域太小，请重新框选")
+
+        self._region = {
+            "left": int(region["left"]),
+            "top": int(region["top"]),
+            "width": w,
+            "height": h,
+        }
+        self.fps = int(fps)
+        self.output_path = str(output_path)
+        Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
+        self.last_error = ""
+
+        cmd = [
+            self.ffmpeg_exe,
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-f", "rawvideo",
+            "-pixel_format", "bgra",
+            "-video_size", f"{w}x{h}",
+            "-framerate", str(self.fps),
+            "-i", "pipe:0",
+            "-an",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            self.output_path,
+        ]
+
+        if self.log_dir:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            self._log_handle = open(
+                self.log_dir / f"ffmpeg-{time.strftime('%Y%m%d-%H%M%S')}.log", "wb"
+            )
+        else:
+            self._log_handle = subprocess.DEVNULL
+
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=self._log_handle,
+            )
+        except Exception as exc:
+            raise RecordError(f"无法启动 FFmpeg：{exc}") from exc
+
+        self._stop.clear()
+        self._paused.clear()
+        with self._lock:
+            self._elapsed = 0.0
+            self._frames = 0
+        self._last_tick = time.perf_counter()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="capture")
+        self._thread.start()
+
+    def _loop(self) -> None:
+        interval = 1.0 / self.fps
+        try:
+            with mss.mss() as sct:
+                while not self._stop.is_set():
+                    t0 = time.perf_counter()
+                    dt = t0 - self._last_tick
+                    self._last_tick = t0
+
+                    if not self._paused.is_set():
+                        frame = sct.grab(self._region)
+                        self._proc.stdin.write(frame.bgra)
+                        with self._lock:
+                            self._elapsed += dt
+                            self._frames += 1
+
+                    wait = interval - (time.perf_counter() - t0)
+                    if wait > 0:
+                        time.sleep(wait)
+        except Exception as exc:
+            self.last_error = str(exc)
+            self.on_error(str(exc))
+        finally:
+            if self._proc is not None and self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.close()
+                except Exception:
+                    pass
+
+    def pause(self) -> None:
+        if self.running:
+            self._paused.set()
+
+    def resume(self) -> None:
+        self._paused.clear()
+
+    def toggle_pause(self) -> bool:
+        """返回切换后的暂停状态。"""
+        if not self.running:
+            return False
+        if self._paused.is_set():
+            self.resume()
+        else:
+            self.pause()
+        return self.paused
+
+    def stop(self, timeout: int = 30) -> tuple[int, str]:
+        """结束录制，等待编码完成，返回 (ffmpeg 返回码, 错误信息)。"""
+        if not self.running:
+            return 0, self.last_error
+
+        self._stop.set()
+        self._thread.join(timeout=8)
+        rc = -1
+        if self._proc is not None:
+            try:
+                rc = self._proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                rc = self._proc.wait(timeout=5)
+            if self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.close()
+                except Exception:
+                    pass
+        if self._log_handle is not None and self._log_handle is not subprocess.DEVNULL:
+            try:
+                self._log_handle.close()
+            except Exception:
+                pass
+        self._thread = None
+        self._proc = None
+        return rc, self.last_error
