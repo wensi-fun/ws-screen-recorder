@@ -41,6 +41,13 @@ def save_config(cfg: dict) -> None:
     )
 
 
+def app_dir() -> Path:
+    """exe 所在目录（打包后）或源码目录（开发时）。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def resource_path(name: str) -> Path:
     """兼容 PyInstaller 单文件模式的资源目录。"""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -48,17 +55,25 @@ def resource_path(name: str) -> Path:
 
 
 def find_ffmpeg(cfg: dict | None = None) -> str:
-    """按用户指定 -> 打包内嵌 -> 项目 bin -> PATH 的顺序找 ffmpeg。"""
+    """按用户指定 -> exe 同目录 -> 打包内嵌 -> 项目 bin -> PATH 的顺序找 ffmpeg。
+
+    exe 同目录优先级最高：轻量版把 ffmpeg.exe 放在 exe 旁边，
+    避免它被打进 PyInstaller 包体、每次启动都要解压。
+    """
     if cfg:
         custom = cfg.get("ffmpeg")
         if custom and Path(custom).is_file():
             return str(custom)
 
+    beside = app_dir() / "ffmpeg.exe"
+    if beside.is_file():
+        return str(beside)
+
     bundled = resource_path("ffmpeg.exe")
     if bundled.is_file():
         return str(bundled)
 
-    local = Path(__file__).resolve().parent / "bin" / "ffmpeg.exe"
+    local = app_dir() / "bin" / "ffmpeg.exe"
     if local.is_file():
         return str(local)
 
