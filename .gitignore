@@ -9,3 +9,7 @@ dist-*/
 _smoke_test.mp4
 _e2e_stdout.log
 bin/ffmpeg.exe
+docs/需求分解矩阵.xlsx
+docs/需求分解矩阵.ref/
+docs/.需求分解矩阵.ref/
+docs/BBS推荐帖.md

@@ -54,6 +54,25 @@ class App:
         self._setup_hotkeys()
         self._setup_tray()
         self.root.after(200, self._tick)
+        self.root.after(100, self._warmup_ffmpeg)
+
+    def _warmup_ffmpeg(self) -> None:
+        """后台预热 FFmpeg，消除首次点录制时的冷启动延迟（慢盘上可达十几秒）。"""
+        def worker() -> None:
+            try:
+                tmp = Path(tempfile.gettempdir()) / "ws-screen-recorder-warmup.mp4"
+                rec = ScreenRecorder(find_ffmpeg(self.cfg), log_dir=str(LOG_DIR))
+                rec.start({"left": 0, "top": 0, "width": 64, "height": 48}, 15, str(tmp))
+                time.sleep(0.4)
+                rec.stop()
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            except Exception:
+                pass  # 预热失败不影响正常录制
+
+        threading.Thread(target=worker, daemon=True, name="warmup").start()
 
     # ---------------- UI ----------------
 

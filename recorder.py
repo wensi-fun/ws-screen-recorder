@@ -1,6 +1,7 @@
 """屏幕录制核心：mss 抓帧 -> FFmpeg 管道编码 MP4。"""
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -38,9 +39,10 @@ class ScreenRecorder:
         self._stop = threading.Event()
         self._paused = threading.Event()
         self._lock = threading.Lock()
-        self._elapsed = 0.0
+        self._t0 = 0.0
+        self._paused_at = 0.0
+        self._paused_total = 0.0
         self._frames = 0
-        self._last_tick = 0.0
         self.output_path = ""
         self.last_error = ""
 
@@ -53,8 +55,11 @@ class ScreenRecorder:
         return self._paused.is_set()
 
     def elapsed(self) -> float:
-        with self._lock:
-            return self._elapsed
+        """墙钟计时，与帧写入解耦；暂停时长不计入。"""
+        if self._t0 == 0.0:
+            return 0.0
+        end = self._paused_at if self._paused_at else time.perf_counter()
+        return max(0.0, end - self._t0 - self._paused_total)
 
     def frame_count(self) -> int:
         with self._lock:
@@ -106,22 +111,27 @@ class ScreenRecorder:
         else:
             self._log_handle = subprocess.DEVNULL
 
+        popen_kwargs = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.DEVNULL,
+            "stderr": self._log_handle,
+        }
+        if os.name == "nt":
+            # 隐藏 FFmpeg 的控制台黑窗口；关掉那个窗口等于杀掉编码进程，会 broken pipe
+            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
         try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=self._log_handle,
-            )
+            self._proc = subprocess.Popen(cmd, **popen_kwargs)
         except Exception as exc:
             raise RecordError(f"无法启动 FFmpeg：{exc}") from exc
 
         self._stop.clear()
         self._paused.clear()
         with self._lock:
-            self._elapsed = 0.0
             self._frames = 0
-        self._last_tick = time.perf_counter()
+        self._t0 = time.perf_counter()
+        self._paused_at = 0.0
+        self._paused_total = 0.0
         self._thread = threading.Thread(target=self._loop, daemon=True, name="capture")
         self._thread.start()
 
@@ -131,14 +141,11 @@ class ScreenRecorder:
             with mss.mss() as sct:
                 while not self._stop.is_set():
                     t0 = time.perf_counter()
-                    dt = t0 - self._last_tick
-                    self._last_tick = t0
 
                     if not self._paused.is_set():
                         frame = sct.grab(self._region)
                         self._proc.stdin.write(frame.bgra)
                         with self._lock:
-                            self._elapsed += dt
                             self._frames += 1
 
                     wait = interval - (time.perf_counter() - t0)
@@ -155,10 +162,14 @@ class ScreenRecorder:
                     pass
 
     def pause(self) -> None:
-        if self.running:
+        if self.running and not self._paused_at:
+            self._paused_at = time.perf_counter()
             self._paused.set()
 
     def resume(self) -> None:
+        if self._paused_at:
+            self._paused_total += time.perf_counter() - self._paused_at
+            self._paused_at = 0.0
         self._paused.clear()
 
     def toggle_pause(self) -> bool:
