@@ -24,22 +24,22 @@ class CountdownOverlay:
         self.win = tk.Toplevel(self.root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        # 深色半透明遮罩，不遮挡底层内容但数字清晰
-        self.win.configure(bg="#0b1220")
+        # 开灯模式：浅色半透明遮罩 + 深色数字，醒目但不刺眼
+        self.win.configure(bg="#f5f7fa")
         try:
-            self.win.attributes("-alpha", 0.92)
+            self.win.attributes("-alpha", 0.88)
         except tk.TclError:
             pass
         self.win.geometry(f"{vw}x{vh}+{vx}+{vy}")
 
-        # 数字大一点，约占屏幕中间一半高度
-        font_size = max(120, int(vh * 0.48))
+        # 数字约为屏幕高度的 1/4，足够醒目又不至于惊吓
+        font_size = max(72, int(vh * 0.24))
         self.label = tk.Label(
             self.win,
             text=str(self.seconds),
             font=("Microsoft YaHei UI", font_size, "bold"),
-            fg="#ffffff",
-            bg="#0b1220",
+            fg="#1f2937",
+            bg="#f5f7fa",
         )
         self.label.place(relx=0.5, rely=0.5, anchor="center")
 
