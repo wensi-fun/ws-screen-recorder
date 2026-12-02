@@ -1,0 +1,60 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.0.2",
+  "base_commit_sha": "c88f30380efba59539d8ed4a41d77a77b9462ff8",
+  "prompts": {},
+  "commit_stats": {
+    "git_diff_added_lines": 144,
+    "git_diff_deleted_lines": 17,
+    "ai_additions": 0,
+    "ai_accepted": 0,
+    "BYMC": 141,
+    "mixed_additions": 0,
+    "BYAC": 0,
+    "BYRC": 0,
+    "per_file": {
+      "app.py": {
+        "BYMC": [
+          "23",
+          "52",
+          "285-286",
+          "288-291",
+          "311-313",
+          "456-458"
+        ],
+        "BYAC": [],
+        "BYRC": []
+      },
+      "countdown.py": {
+        "BYMC": [
+          "1-89"
+        ],
+        "BYAC": [],
+        "BYRC": []
+      },
+      "docs/需求文档.md": {
+        "BYMC": [
+          "86-87"
+        ],
+        "BYAC": [],
+        "BYRC": []
+      },
+      "recorder.py": {
+        "BYMC": [
+          "4",
+          "14-22",
+          "153-155",
+          "157-164",
+          "166-173",
+          "175-178",
+          "180-182"
+        ],
+        "BYAC": [],
+        "BYRC": []
+      }
+    }
+  },
+  "commit_timestamp": 1796181476,
+  "requirement_id": ""
+}
