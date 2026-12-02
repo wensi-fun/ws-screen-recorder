@@ -1,6 +1,7 @@
 """屏幕录制核心：mss 抓帧 -> FFmpeg 管道编码 MP4。"""
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import threading
@@ -9,6 +10,16 @@ from pathlib import Path
 from typing import Callable
 
 import mss
+
+# Windows 下 time.sleep 默认约 15ms 粒度，会导致抓帧循环掉帧、视频时长短于真实时长。
+# 提到 1ms 精度，进程退出时由 timeEndPeriod 恢复。
+_TIMER_PERIOD_SET = False
+try:
+    if os.name == "nt":
+        ctypes.windll.winmm.timeBeginPeriod(1)
+        _TIMER_PERIOD_SET = True
+except Exception:
+    pass
 
 
 class RecordError(Exception):
@@ -139,18 +150,36 @@ class ScreenRecorder:
         interval = 1.0 / self.fps
         try:
             with mss.mss() as sct:
+                # 按绝对时刻排帧。抓帧慢于目标帧率时补写重复帧，
+                # 保证「视频时长 == 真实录制时长」，不会出现显示 6 秒视频只有 4 秒。
+                next_frame = time.perf_counter()
                 while not self._stop.is_set():
-                    t0 = time.perf_counter()
+                    now = time.perf_counter()
+                    due = 0
+                    while next_frame <= now:
+                        due += 1
+                        next_frame += interval
+                    if due > 16:  # 长时间卡顿后不疯狂补帧
+                        due = 1
+                        next_frame = now + interval
 
-                    if not self._paused.is_set():
+                    if self._paused.is_set():
+                        # 暂停时不写帧，也不补帧；恢复后重新对齐时间轴
+                        next_frame = now + interval
+                        time.sleep(min(interval, 0.02))
+                        continue
+
+                    if due:
+                        # 每个调度点抓一帧真实画面；若落后多个帧位，用这帧补齐
                         frame = sct.grab(self._region)
-                        self._proc.stdin.write(frame.bgra)
-                        with self._lock:
-                            self._frames += 1
+                        for _ in range(due):
+                            self._proc.stdin.write(frame.bgra)
+                            with self._lock:
+                                self._frames += 1
 
-                    wait = interval - (time.perf_counter() - t0)
-                    if wait > 0:
-                        time.sleep(wait)
+                    sleep_for = next_frame - time.perf_counter()
+                    if sleep_for > 0:
+                        time.sleep(sleep_for)
         except Exception as exc:
             self.last_error = str(exc)
             self.on_error(str(exc))

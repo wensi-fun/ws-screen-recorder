@@ -20,6 +20,7 @@ import pystray
 from PIL import Image, ImageDraw
 
 from config import LOG_DIR, find_ffmpeg, load_config, save_config
+from countdown import CountdownOverlay
 from recorder import RecordError, ScreenRecorder
 from region_selector import RegionSelector
 from winapi import clamp_region, list_windows, virtual_screen, window_rect
@@ -48,6 +49,7 @@ class App:
         self.out_var = tk.StringVar(value=self.cfg.get("output_dir", ""))
         self._countdown = 0
         self._pending_start: tuple[dict, Path] | None = None
+        self._overlay: CountdownOverlay | None = None
         self._drag = {"x": 0, "y": 0}
 
         self._build_ui()
@@ -280,14 +282,13 @@ class App:
         self._pending_start = (region, output)
         self._countdown = 3
         self.start_btn.config(state="disabled", text="准备中…")
-        self._do_countdown()
+        self._overlay = CountdownOverlay(self.root, seconds=3)
+        self._overlay.show(self._begin_record)
 
-    def _do_countdown(self) -> None:
-        if self._countdown > 0:
-            self.status_var.set(f"{self._countdown} 秒后开始录制…")
-            self._countdown -= 1
-            self.root.after(1000, self._do_countdown)
-            return
+    def _begin_record(self) -> None:
+        """倒计时结束后真正开始抓帧（主线程）。"""
+        self._countdown = 0
+        self._overlay = None
         if not self._pending_start:
             return
         region, output = self._pending_start
@@ -307,6 +308,9 @@ class App:
     def _cancel_countdown(self) -> None:
         self._countdown = 0
         self._pending_start = None
+        if self._overlay is not None:
+            self._overlay.cancel()
+            self._overlay = None
         self.start_btn.config(state="normal", text="开始录制")
 
     def stop_record(self) -> None:
@@ -449,6 +453,9 @@ class App:
         self.quit_app()
 
     def quit_app(self) -> None:
+        if self._overlay is not None:
+            self._overlay.cancel()
+            self._overlay = None
         if self.rec.running:
             self.rec.stop()
         try:
