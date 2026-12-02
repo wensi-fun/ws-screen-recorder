@@ -1,13 +1,27 @@
-"""全屏倒计时覆盖层：屏幕正中大字 3 → 2 → 1 → 消失。"""
+"""屏幕上方飘字倒计时：深色轮廓 + 白色填充，无蒙版。"""
 from __future__ import annotations
 
+import io
 import tkinter as tk
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
 
 from winapi import virtual_screen
 
+TRANSPARENT = "#010203"  # 透明色：窗口与图片背景同色，由 transparentcolor 抠掉
+
+
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    for name in ("msyhbd.ttc", "msyh.ttc", "arialbd.ttf", "arial.ttf"):
+        p = Path("C:/Windows/Fonts") / name
+        if p.is_file():
+            return ImageFont.truetype(str(p), size)
+    return ImageFont.load_default()
+
 
 class CountdownOverlay:
-    """覆盖整个虚拟桌面的半透明层，中央显示大号倒计时数字。"""
+    """只在屏幕上方中央显示描边数字，不遮挡桌面。"""
 
     def __init__(self, root: tk.Tk, seconds: int = 3):
         self.root = root
@@ -16,32 +30,47 @@ class CountdownOverlay:
         self._after: str | None = None
         self.win: tk.Toplevel | None = None
         self.label: tk.Label | None = None
+        self._images: dict[str, tk.PhotoImage] = {}
+
+    def _make_image(self, digit: str, size: int) -> tk.PhotoImage:
+        pad = size // 3
+        img = Image.new("RGBA", (size + pad * 2, size + pad * 2), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        font = _font(size)
+        box = draw.textbbox((0, 0), digit, font=font)
+        x = (img.width - (box[2] - box[0])) / 2 - box[0]
+        y = (img.height - (box[3] - box[1])) / 2 - box[1]
+        draw.text(
+            (x, y), digit, font=font, fill=(255, 255, 255, 255),
+            stroke_width=max(3, size // 32), stroke_fill=(31, 41, 55, 255),
+        )
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return tk.PhotoImage(data=buf.getvalue())
 
     def show(self, on_done) -> None:
-        """显示倒计时；on_done 在数字消失后于主线程调用。"""
         self.on_done = on_done
         vx, vy, vw, vh = virtual_screen()
+        font_size = max(72, int(vh * 0.24))
+        w = font_size * 2
+        h = int(font_size * 1.6)
+
         self.win = tk.Toplevel(self.root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
-        # 开灯模式：浅色半透明遮罩 + 深色数字，醒目但不刺眼
-        self.win.configure(bg="#f5f7fa")
+        self.win.configure(bg=TRANSPARENT)
         try:
-            self.win.attributes("-alpha", 0.88)
+            self.win.attributes("-transparentcolor", TRANSPARENT)
         except tk.TclError:
             pass
-        self.win.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        # 屏幕上方中央
+        self.win.geometry(f"{w}x{h}+{vx + vw // 2 - w // 2}+{vy + int(vh * 0.10)}")
 
-        # 数字约为屏幕高度的 1/4，足够醒目又不至于惊吓
-        font_size = max(72, int(vh * 0.24))
-        self.label = tk.Label(
-            self.win,
-            text=str(self.seconds),
-            font=("Microsoft YaHei UI", font_size, "bold"),
-            fg="#1f2937",
-            bg="#f5f7fa",
-        )
-        self.label.place(relx=0.5, rely=0.5, anchor="center")
+        for d in range(1, self.seconds + 1):
+            self._images[str(d)] = self._make_image(str(d), font_size)
+
+        self.label = tk.Label(self.win, bg=TRANSPARENT, image=self._images[str(self.seconds)])
+        self.label.pack()
 
         self.count = self.seconds
         self._render()
@@ -49,14 +78,15 @@ class CountdownOverlay:
 
     def _render(self) -> None:
         if self.label is not None and self.label.winfo_exists():
-            self.label.config(text=str(self.count))
+            img = self._images.get(str(self.count))
+            if img is not None:
+                self.label.configure(image=img)
 
     def _schedule(self) -> None:
         if self.count > 0:
             self.count -= 1
             self._after = self.root.after(1000, self._tick)
         else:
-            # 1 消失后再停留一小会儿，然后关闭并开始录制
             self._after = self.root.after(600, self._finish)
 
     def _tick(self) -> None:
@@ -64,9 +94,8 @@ class CountdownOverlay:
             self._render()
             self._schedule()
         else:
-            # 数字降为 0 时隐藏文字（1 已经消失）
             if self.label is not None and self.label.winfo_exists():
-                self.label.config(text="")
+                self.label.configure(image="")
             self._schedule()
 
     def _finish(self) -> None:
@@ -87,3 +116,4 @@ class CountdownOverlay:
             self.win.destroy()
         self.win = None
         self.label = None
+        self._images.clear()
