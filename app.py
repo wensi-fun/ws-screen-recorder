@@ -50,6 +50,11 @@ class App:
         self.hide_var = tk.BooleanVar(value=bool(self.cfg.get("hide_on_record", True)))
         self._hidden_by_record = False
         self._last_tray_sec = -1
+        self._bar_state = "expanded"
+        self._bar_y = 0
+        self._bar_geom: dict = {}
+        self._bar_anim: str | None = None
+        self._bar_leave_after: str | None = None
         self._countdown = 0
         self._pending_start: tuple[dict, Path] | None = None
         self._overlay: CountdownOverlay | None = None
@@ -319,11 +324,12 @@ class App:
         self._last_tray_sec = -1
         self._set_tray_recording(True)
         if self.hide_var.get():
-            # 像微信截图：录制期间本窗口与悬浮条一起消失，画面里不会录到自己的 UI
+            # 像微信截图：本窗口隐藏，悬浮条收起到屏幕顶端只露一条边
+            # 鼠标移到边上会快速滑出，移开后自动收回
             self.root.withdraw()
             self._hidden_by_record = True
-            self._hide_float_bar()
             self._set_tray_title("录制中 · 00:00（Ctrl+Alt+R 结束）")
+            self._show_float_bar(collapsed=True)
         else:
             self._show_float_bar()
 
@@ -376,7 +382,9 @@ class App:
 
     # ---------------- 悬浮控制条 ----------------
 
-    def _show_float_bar(self) -> None:
+    BAR_W, BAR_H, BAR_PEEK = 340, 46, 12
+
+    def _show_float_bar(self, collapsed: bool = False) -> None:
         if self.float_bar is not None and self.float_bar.winfo_exists():
             return
         bar = tk.Toplevel(self.root)
@@ -385,7 +393,16 @@ class App:
         bar.attributes("-topmost", True)
         bar.configure(bg="#1e293b")
         vx, vy, vw, vh = virtual_screen()
-        bar.geometry(f"340x48+{vx + vw // 2 - 170}+{vy + vh - 96}")
+        w, h, peek = self.BAR_W, self.BAR_H, self.BAR_PEEK
+        x = vx + vw // 2 - w // 2
+        expanded_y = vy + 4
+        collapsed_y = vy - (h - peek)
+        self._bar_geom = {"x": x, "expanded_y": expanded_y, "collapsed_y": collapsed_y,
+                          "w": w, "h": h}
+
+        # 底部一小截亮色把手：收起后露在屏幕顶端的就是它
+        handle = tk.Frame(bar, bg="#38bdf8", height=3)
+        handle.pack(side="bottom", fill="x")
 
         grip = tk.Label(bar, text="||", bg="#1e293b", fg="#94a3b8", cursor="fleur")
         grip.pack(side="left", padx=(10, 4))
@@ -399,6 +416,87 @@ class App:
 
         grip.bind("<ButtonPress-1>", self._bar_down)
         grip.bind("<B1-Motion>", self._bar_move)
+        # 鼠标碰到露出的边缘就滑出；离开后自动收回（仅隐藏模式）
+        bar.bind("<Enter>", self._bar_enter)
+        bar.bind("<Leave>", self._bar_leave)
+
+        if collapsed:
+            self._bar_state = "collapsed"
+            self._bar_y = collapsed_y
+        else:
+            self._bar_state = "expanded"
+            self._bar_y = expanded_y
+        bar.geometry(f"{w}x{h}+{x}+{self._bar_y}")
+
+    def _bar_enter(self, _event=None) -> None:
+        if self._bar_state == "collapsed":
+            self._animate_bar(True)
+
+    def _bar_leave(self, _event=None) -> None:
+        if not self._hidden_by_record or self._bar_state != "expanded":
+            return
+        if self._bar_leave_after is not None:
+            try:
+                self.root.after_cancel(self._bar_leave_after)
+            except tk.TclError:
+                pass
+        # 稍等一下再收，避免鼠标只是短暂划过
+        self._bar_leave_after = self.root.after(500, self._bar_leave_check)
+
+    def _bar_leave_check(self) -> None:
+        self._bar_leave_after = None
+        bar = self.float_bar
+        if bar is None or not bar.winfo_exists() or self._bar_state != "expanded":
+            return
+        # 指针又回到条上就不收
+        try:
+            x, y = self.root.winfo_pointerxy()
+            under = bar.winfo_containing(x, y)
+            if under is not None:
+                return
+        except Exception:
+            pass
+        self._animate_bar(False)
+
+    def _animate_bar(self, expand: bool) -> None:
+        bar = self.float_bar
+        if bar is None or not bar.winfo_exists():
+            return
+        if self._bar_anim is not None:
+            try:
+                self.root.after_cancel(self._bar_anim)
+            except tk.TclError:
+                pass
+            self._bar_anim = None
+        g = self._bar_geom
+        if not g:
+            return
+        start = self._bar_y
+        target = g["expanded_y"] if expand else g["collapsed_y"]
+        steps, delay = 8, 18  # ~144ms，快速收放
+        self._bar_state = "animating"
+
+        def frame(i: int) -> None:
+            self._bar_anim = None
+            if self.float_bar is not bar or not bar.winfo_exists():
+                return
+            y = start + (target - start) * (i + 1) / steps
+            self._bar_y = int(round(y))
+            bar.geometry(f"{g['w']}x{g['h']}+{g['x']}+{self._bar_y}")
+            if i + 1 < steps:
+                self._bar_anim = self.root.after(delay, lambda: frame(i + 1))
+            else:
+                self._bar_state = "expanded" if expand else "collapsed"
+                # 收回后指针若还停在露出的边上，立刻再滑出
+                if not expand and self._hidden_by_record:
+                    try:
+                        px, py = self.root.winfo_pointerxy()
+                        if bar.winfo_containing(px, py) is not None:
+                            self.root.after(60, lambda: self._animate_bar(True))
+                    except Exception:
+                        pass
+
+        frame(0)
 
     def _bar_down(self, event) -> None:
         self._drag["x"] = event.x_root - self.float_bar.winfo_x()
@@ -410,10 +508,20 @@ class App:
         )
 
     def _hide_float_bar(self) -> None:
+        for key in ("_bar_anim", "_bar_leave_after"):
+            after_id = getattr(self, key, None)
+            if after_id is not None:
+                try:
+                    self.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+                setattr(self, key, None)
         if self.float_bar is not None and self.float_bar.winfo_exists():
             self.float_bar.destroy()
         self.float_bar = None
         self.timer_label = None
+        self._bar_state = "expanded"
+        self._bar_geom = {}
 
     def _tick(self) -> None:
         if self.rec.running:
