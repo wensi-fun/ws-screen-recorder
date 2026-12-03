@@ -47,6 +47,9 @@ class App:
         self.mode_var = tk.StringVar(value=self.cfg.get("mode", "region"))
         self.fps_var = tk.StringVar(value=str(self.cfg.get("fps", 30)))
         self.out_var = tk.StringVar(value=self.cfg.get("output_dir", ""))
+        self.hide_var = tk.BooleanVar(value=bool(self.cfg.get("hide_on_record", True)))
+        self._hidden_by_record = False
+        self._last_tray_sec = -1
         self._countdown = 0
         self._pending_start: tuple[dict, Path] | None = None
         self._overlay: CountdownOverlay | None = None
@@ -143,6 +146,13 @@ class App:
         ttk.Button(row2, text="浏览", command=self._browse_output, width=7).pack(side="left")
         ttk.Button(row2, text="打开", command=self._open_output, width=7).pack(side="left", padx=(4, 0))
 
+        row3 = ttk.Frame(settings)
+        row3.pack(fill="x", pady=(10, 0))
+        ttk.Checkbutton(
+            row3, text="录制时隐藏本窗口（像微信截图那样，用热键 / 托盘控制）",
+            variable=self.hide_var, command=self._on_hide_toggle,
+        ).pack(anchor="w")
+
         action = ttk.LabelFrame(main, text="录制控制", padding=12)
         action.pack(fill="both", expand=True)
         self.start_btn = ttk.Button(action, text="开始录制", style="Big.TButton",
@@ -183,6 +193,10 @@ class App:
         if mode == "指定窗口" and not self.windows:
             self._refresh_windows()
         self.cfg["mode"] = mode
+        self._persist()
+
+    def _on_hide_toggle(self) -> None:
+        self.cfg["hide_on_record"] = bool(self.hide_var.get())
         self._persist()
 
     def _refresh_region_label(self) -> None:
@@ -302,8 +316,16 @@ class App:
             return
         self.start_btn.config(state="normal", text="结束录制")
         self.status_var.set(f"录制中 → {output.name}")
-        self._show_float_bar()
+        self._last_tray_sec = -1
         self._set_tray_recording(True)
+        if self.hide_var.get():
+            # 像微信截图：录制期间本窗口与悬浮条一起消失，画面里不会录到自己的 UI
+            self.root.withdraw()
+            self._hidden_by_record = True
+            self._hide_float_bar()
+            self._set_tray_title("录制中 · 00:00（Ctrl+Alt+R 结束）")
+        else:
+            self._show_float_bar()
 
     def _cancel_countdown(self) -> None:
         self._countdown = 0
@@ -325,8 +347,10 @@ class App:
 
         def done() -> None:
             self.start_btn.config(text="开始录制")
+            self._restore_window()
             self._hide_float_bar()
             self._set_tray_recording(False)
+            self._set_tray_title(TITLE)
             if rc == 0 and Path(path).is_file():
                 self.status_var.set(f"已保存：{path}")
                 if messagebox.askyesno("录制完成", f"文件已保存：\n{path}\n\n打开所在文件夹？"):
@@ -398,7 +422,28 @@ class App:
             self.timer_var.set(text)
             if self.timer_label is not None and self.timer_label.winfo_exists():
                 self.timer_label.config(text=text)
+            if self._hidden_by_record and secs != self._last_tray_sec:
+                self._last_tray_sec = secs
+                self._set_tray_title(f"录制中 · {text}（Ctrl+Alt+R 结束）")
         self.root.after(200, self._tick)
+
+    def _set_tray_title(self, title: str) -> None:
+        if self.tray is None:
+            return
+        try:
+            self.tray.title = title
+        except Exception:
+            pass
+
+    def _restore_window(self) -> None:
+        if self._hidden_by_record:
+            self._hidden_by_record = False
+            try:
+                self.root.deiconify()
+                self.root.lift()
+            except tk.TclError:
+                pass
+        self._last_tray_sec = -1
 
     # ---------------- 托盘 / 热键 / 退出 ----------------
 
@@ -412,7 +457,7 @@ class App:
 
     def _setup_tray(self) -> None:
         menu = pystray.Menu(
-            pystray.MenuItem("显示主窗口", lambda *_: self.root.after(0, self.root.deiconify)),
+            pystray.MenuItem("显示主窗口", lambda *_: self.root.after(0, self._tray_show)),
             pystray.MenuItem("开始 / 结束录制", lambda *_: self.root.after(0, self.toggle_record)),
             pystray.MenuItem("暂停 / 继续", lambda *_: self.root.after(0, self.toggle_pause)),
             pystray.Menu.SEPARATOR,
@@ -423,6 +468,16 @@ class App:
             threading.Thread(target=self.tray.run, daemon=True).start()
         except Exception as exc:
             print("托盘启动失败（不影响录制）：", exc)
+
+    def _tray_show(self) -> None:
+        # 录制中隐藏窗口时，不允许托盘菜单把它喊回来污染画面
+        if self._hidden_by_record:
+            return
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except tk.TclError:
+            pass
 
     def _set_tray_recording(self, recording: bool) -> None:
         if self.tray is not None:
