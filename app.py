@@ -94,8 +94,8 @@ class App:
     def _build_ui(self) -> None:
         root = self.root
         root.title(TITLE)
-        root.geometry("640x540")
-        root.minsize(580, 500)
+        root.geometry("640x650")
+        root.minsize(580, 560)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         style = ttk.Style()
@@ -199,6 +199,12 @@ class App:
 
     def _on_mode_change(self) -> None:
         mode = self.mode_var.get()
+        # 兼容历史配置里残留的英文值
+        aliases = {"region": "自定义区域", "fullscreen": "全屏",
+                   "full": "全屏", "window": "指定窗口"}
+        if mode in aliases:
+            mode = aliases[mode]
+            self.mode_var.set(mode)
         region_state = "normal" if mode == "自定义区域" else "disabled"
         window_state = "normal" if mode == "指定窗口" else "disabled"
         for child in self.region_row.winfo_children():

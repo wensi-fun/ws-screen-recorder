@@ -12,7 +12,7 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_DIR = CONFIG_DIR / "logs"
 
 DEFAULTS = {
-    "mode": "region",
+    "mode": "自定义区域",
     "region": None,
     "fps": 30,
     "output_dir": str(Path.home() / "Videos" / APP_NAME),
@@ -34,6 +34,11 @@ def load_config() -> dict:
     cfg = dict(DEFAULTS)
     cfg.update(data)
     cfg["hotkeys"] = {**DEFAULTS["hotkeys"], **(data.get("hotkeys") or {})}
+    # 旧版本把 mode 存成英文（region / fullscreen / window），统一迁移到中文显示值
+    aliases = {"region": "自定义区域", "fullscreen": "全屏",
+               "full": "全屏", "window": "指定窗口"}
+    if cfg.get("mode") in aliases:
+        cfg["mode"] = aliases[cfg["mode"]]
     return cfg
 
 
