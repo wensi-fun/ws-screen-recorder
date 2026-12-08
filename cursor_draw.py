@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 CLICK_LIFE = 0.42       # 点击圈存活秒数
-CLICK_RADIUS = 34       # 扩散最大半径
+CLICK_RADIUS = 22       # 扩散最大半径（随箭头一起缩小）
 
 user32 = ctypes.windll.user32
 
@@ -33,8 +33,11 @@ def cursor_pos() -> tuple[int, int]:
 
 
 def _arrow_points(x: int, y: int) -> list[tuple[int, int]]:
-    """经典箭头轮廓，顶点在 (0,0)，整体约 15×20 px。"""
-    base = [(0, 0), (0, 17), (4, 13), (7, 20), (10, 18), (7, 11), (13, 11)]
+    """经典箭头轮廓，顶点在 (0,0)，整体约 11×17 px（接近 Windows 默认指针大小）。
+
+    2026-12-08：原尺寸 13×20 + 粗描边，视频里放大后显得过大，缩到接近真实指针。
+    """
+    base = [(0, 0), (0, 14), (4, 11), (6, 17), (9, 15), (6, 9), (11, 9)]
     return [(x + px, y + py) for px, py in base]
 
 
@@ -79,15 +82,15 @@ class CursorCompositor:
 
         if in_frame:
             pts = _arrow_points(x, y)
-            draw.line(pts + [pts[0]], fill=(31, 41, 55, 255), width=5, joint="curve")
-            draw.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=3, joint="curve")
+            draw.line(pts + [pts[0]], fill=(31, 41, 55, 255), width=3, joint="curve")
+            draw.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=2, joint="curve")
 
         for cx, cy, t in self._clicks:
             age = (now - t) / CLICK_LIFE
-            r = 6 + age * CLICK_RADIUS
+            r = 4 + age * CLICK_RADIUS
             lx, ly = cx - self.left, cy - self.top
             box = (lx - r, ly - r, lx + r, ly + r)
-            draw.ellipse(box, outline=(31, 41, 55, 255), width=5)
-            draw.ellipse(box, outline=(255, 255, 255, 255), width=3)
+            draw.ellipse(box, outline=(31, 41, 55, 255), width=3)
+            draw.ellipse(box, outline=(255, 255, 255, 255), width=2)
 
         return img.tobytes("raw", "BGRA")
