@@ -2,7 +2,9 @@
 
 设计取舍：
 - 直接用 PIL 在 BGRA bytes 上绘制，不转 RGB 往返，尽量降低每帧开销。
-- 箭头为白色填充 + 深色描边的简化形状（与倒计时/角标视觉一致）。
+- 箭头预渲染成实心 PNG（白色填充 + 深色描边），每帧直接 alpha 合成，
+  既清晰又比逐帧画线快。2026-12-08 修复：原先用 draw.line 画轮廓，
+  是空心线框，视频压缩后边缘断裂像虚线。
 - 点击时记录时间戳，画一个短暂扩散的圆圈；左右键都响应。
 - 全部是纯计算，不碰 UI，可在录制线程里直接调用。
 """
@@ -17,7 +19,7 @@ from PIL import Image, ImageDraw
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 CLICK_LIFE = 0.42       # 点击圈存活秒数
-CLICK_RADIUS = 22       # 扩散最大半径（随箭头一起缩小）
+CLICK_RADIUS = 22       # 扩散最大半径
 
 user32 = ctypes.windll.user32
 
@@ -32,13 +34,24 @@ def cursor_pos() -> tuple[int, int]:
     return p.x, p.y
 
 
-def _arrow_points(x: int, y: int) -> list[tuple[int, int]]:
-    """经典箭头轮廓，顶点在 (0,0)，整体约 11×17 px（接近 Windows 默认指针大小）。
+# 箭头热点（顶点）在预渲染图中的偏移：顶点 (0,0) 落在图内 (3,3)
+ARROW_OX, ARROW_OY = 3, 3
+ARROW_W, ARROW_H = 20, 24
 
-    2026-12-08：原尺寸 13×20 + 粗描边，视频里放大后显得过大，缩到接近真实指针。
-    """
+
+def _make_arrow() -> Image.Image:
+    """预渲染实心箭头：深色描边 + 白色填充，正常指针形状。"""
     base = [(0, 0), (0, 14), (4, 11), (6, 17), (9, 15), (6, 9), (11, 9)]
-    return [(x + px, y + py) for px, py in base]
+    pts = [(x + ARROW_OX, y + ARROW_OY) for x, y in base]
+    img = Image.new("RGBA", (ARROW_W, ARROW_H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # 先画深色粗轮廓，再白色实心填充覆盖内部 → 留下一圈连续描边
+    draw.line(pts + [pts[0]], fill=(31, 41, 55, 255), width=3, joint="curve")
+    draw.polygon(pts, fill=(255, 255, 255, 255))
+    return img
+
+
+_ARROW = _make_arrow()
 
 
 class CursorCompositor:
@@ -76,14 +89,14 @@ class CursorCompositor:
             return bgra
 
         # PIL 的 RGBA 通道顺序是 R,G,B,A；数据本身是 BGRA。
-        # 用 rawmode="BGRA" 读入，PIL 内部会转成真正的 RGBA，画完再用 BGRA 输出。
+        # 用 rawmode="BGRA" 读入，PIL 内部转成 RGBA，画完再用 BGRA 输出。
         img = Image.frombytes("RGBA", (self.w, self.h), bgra, "raw", "BGRA")
         draw = ImageDraw.Draw(img)
 
         if in_frame:
-            pts = _arrow_points(x, y)
-            draw.line(pts + [pts[0]], fill=(31, 41, 55, 255), width=3, joint="curve")
-            draw.line(pts + [pts[0]], fill=(255, 255, 255, 255), width=2, joint="curve")
+            # 实心箭头按热点对齐后 alpha 合成（顶点贴在鼠标真实位置）
+            ax, ay = x - ARROW_OX, y - ARROW_OY
+            img.alpha_composite(_ARROW, (ax, ay))
 
         for cx, cy, t in self._clicks:
             age = (now - t) / CLICK_LIFE
