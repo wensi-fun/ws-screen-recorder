@@ -11,6 +11,8 @@ from typing import Callable
 
 import mss
 
+from cursor_draw import CursorCompositor
+
 # Windows 下 time.sleep 默认约 15ms 粒度，会导致抓帧循环掉帧、视频时长短于真实时长。
 # 提到 1ms 精度，进程退出时由 timeEndPeriod 恢复。
 _TIMER_PERIOD_SET = False
@@ -56,6 +58,8 @@ class ScreenRecorder:
         self._frames = 0
         self.output_path = ""
         self.last_error = ""
+        self._show_cursor = False
+        self._compositor = None
 
     @property
     def running(self) -> bool:
@@ -76,7 +80,8 @@ class ScreenRecorder:
         with self._lock:
             return self._frames
 
-    def start(self, region: dict, fps: int, output_path: str) -> None:
+    def start(self, region: dict, fps: int, output_path: str,
+              show_cursor: bool = False) -> None:
         if self.running:
             raise RecordError("录制已经在进行中")
 
@@ -94,6 +99,16 @@ class ScreenRecorder:
         self.output_path = str(output_path)
         Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
         self.last_error = ""
+
+        # 鼠标合成：仅在本次录制显式开启时创建，预热/自检不画鼠标
+        self._show_cursor = bool(show_cursor)
+        if self._show_cursor:
+            try:
+                self._compositor = CursorCompositor(self._region, w, h)
+            except Exception:
+                # 合成器初始化失败不能阻断录制，降级为不画鼠标
+                self._show_cursor = False
+                self._compositor = None
 
         cmd = [
             self.ffmpeg_exe,
@@ -172,8 +187,14 @@ class ScreenRecorder:
                     if due:
                         # 每个调度点抓一帧真实画面；若落后多个帧位，用这帧补齐
                         frame = sct.grab(self._region)
+                        data = frame.bgra
+                        if self._show_cursor and self._compositor is not None:
+                            try:
+                                data = self._compositor.apply(data)
+                            except Exception:
+                                pass  # 单帧合成失败不能中断录制
                         for _ in range(due):
-                            self._proc.stdin.write(frame.bgra)
+                            self._proc.stdin.write(data)
                             with self._lock:
                                 self._frames += 1
 
@@ -237,4 +258,5 @@ class ScreenRecorder:
                 pass
         self._thread = None
         self._proc = None
+        self._compositor = None
         return rc, self.last_error

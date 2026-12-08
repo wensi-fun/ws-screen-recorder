@@ -17,6 +17,8 @@ DEFAULTS = {
     "fps": 30,
     "output_dir": str(Path.home() / "Videos" / APP_NAME),
     "hide_on_record": True,
+    "show_corner_marks": True,
+    "show_mouse_cursor": True,
     "ffmpeg": "",
     "hotkeys": {"toggle": "ctrl+alt+r", "pause": "ctrl+alt+p"},
 }

@@ -20,6 +20,7 @@ import pystray
 from PIL import Image, ImageDraw
 
 from config import LOG_DIR, find_ffmpeg, load_config, save_config
+from corner_marks import CornerMarks
 from countdown import CountdownOverlay
 from recorder import RecordError, ScreenRecorder
 from region_selector import RegionSelector
@@ -48,6 +49,10 @@ class App:
         self.fps_var = tk.StringVar(value=str(self.cfg.get("fps", 30)))
         self.out_var = tk.StringVar(value=self.cfg.get("output_dir", ""))
         self.hide_var = tk.BooleanVar(value=bool(self.cfg.get("hide_on_record", True)))
+        self.corner_var = tk.BooleanVar(value=bool(self.cfg.get("show_corner_marks", True)))
+        self.mouse_var = tk.BooleanVar(value=bool(self.cfg.get("show_mouse_cursor", True)))
+        self._corner: CornerMarks | None = None
+        self._rec_mode = "全屏"
         self._hidden_by_record = False
         self._last_tray_sec = -1
         self._bar_state = "expanded"
@@ -158,6 +163,17 @@ class App:
             variable=self.hide_var, command=self._on_hide_toggle,
         ).pack(anchor="w")
 
+        row4 = ttk.Frame(settings)
+        row4.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(
+            row4, text="区域录制时显示四角定位线（只在屏幕显示，不录进视频）",
+            variable=self.corner_var, command=self._on_corner_toggle,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            row4, text="录制时显示鼠标（含点击高亮，会录进视频）",
+            variable=self.mouse_var, command=self._on_mouse_toggle,
+        ).pack(anchor="w", pady=(2, 0))
+
         action = ttk.LabelFrame(main, text="录制控制", padding=12)
         action.pack(fill="both", expand=True)
         self.start_btn = ttk.Button(action, text="开始录制", style="Big.TButton",
@@ -202,6 +218,14 @@ class App:
 
     def _on_hide_toggle(self) -> None:
         self.cfg["hide_on_record"] = bool(self.hide_var.get())
+        self._persist()
+
+    def _on_corner_toggle(self) -> None:
+        self.cfg["show_corner_marks"] = bool(self.corner_var.get())
+        self._persist()
+
+    def _on_mouse_toggle(self) -> None:
+        self.cfg["show_mouse_cursor"] = bool(self.mouse_var.get())
         self._persist()
 
     def _refresh_region_label(self) -> None:
@@ -259,6 +283,7 @@ class App:
         if self.rec.running:
             return
         mode = self.mode_var.get()
+        self._rec_mode = mode
         region = None
         if mode == "全屏":
             vx, vy, vw, vh = virtual_screen()
@@ -304,6 +329,25 @@ class App:
         self._overlay = CountdownOverlay(self.root, seconds=3)
         self._overlay.show(self._begin_record)
 
+    def _show_corner(self, region: dict) -> None:
+        """区域/窗口录制时显示四角定位线；全屏不显示，用户关闭也不显示。"""
+        self._hide_corner()
+        if self._rec_mode == "全屏" or not self.corner_var.get():
+            return
+        try:
+            self._corner = CornerMarks(self.root, region)
+            self._corner.show()
+        except Exception:
+            self._corner = None
+
+    def _hide_corner(self) -> None:
+        if self._corner is not None:
+            try:
+                self._corner.hide()
+            except Exception:
+                pass
+            self._corner = None
+
     def _begin_record(self) -> None:
         """倒计时结束后真正开始抓帧（主线程）。"""
         self._countdown = 0
@@ -313,12 +357,14 @@ class App:
         region, output = self._pending_start
         self._pending_start = None
         try:
-            self.rec.start(region, int(self.fps_var.get()), str(output))
+            self.rec.start(region, int(self.fps_var.get()), str(output),
+                           show_cursor=bool(self.mouse_var.get()))
         except RecordError as exc:
             messagebox.showerror("无法开始录制", str(exc))
             self.start_btn.config(state="normal", text="开始录制")
             self.status_var.set("启动失败")
             return
+        self._show_corner(region)
         self.start_btn.config(state="normal", text="结束录制")
         self.status_var.set(f"录制中 → {output.name}")
         self._last_tray_sec = -1
@@ -336,6 +382,7 @@ class App:
     def _cancel_countdown(self) -> None:
         self._countdown = 0
         self._pending_start = None
+        self._hide_corner()
         if self._overlay is not None:
             self._overlay.cancel()
             self._overlay = None
@@ -353,6 +400,7 @@ class App:
 
         def done() -> None:
             self.start_btn.config(text="开始录制")
+            self._hide_corner()
             self._restore_window()
             self._hide_float_bar()
             self._set_tray_recording(False)
@@ -619,6 +667,7 @@ class App:
         if self._overlay is not None:
             self._overlay.cancel()
             self._overlay = None
+        self._hide_corner()
         if self.rec.running:
             self.rec.stop()
         try:
